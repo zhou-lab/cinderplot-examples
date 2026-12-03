@@ -4589,6 +4589,44 @@ if "$CINDERPLOT" "$tmpdir/mc.tsv + heatmap(name=\"a\") + annotation(\"$tmpdir/mc
     echo "column= with columns= unexpectedly succeeded" >&2; exit 1; fi
 grep -q 'not both' "$tmpdir/mcx.err" || { echo "columns= refusal: $(cat "$tmpdir/mcx.err")" >&2; exit 1; }
 
+# ---- C15zzzt: legend.title.position="top" and a "\n" legend title ----
+# MethScope Fig 7a wants each bottom legend's title ABOVE its two key
+# columns. Under legend.position="bottom" the title sits left of the keys
+# (ggplot2's horizontal default); legend.title.position="top" or
+# guide_legend(title.position="top") keeps it on top, "left" moves a right
+# legend's title beside its keys, and a "\n" in labs() stacks two lines.
+printf 'x,y,g\n1,1,alpha\n2,2,beta\n3,3,gamma\n4,1,delta\n' >"$tmpdir/ltt.csv"
+for gs in 'theme(legend.title.position="top", legend.position="bottom")' \
+          'guides(colour=guide_legend(ncol=2, title.position="top")) + theme(legend.position="bottom")'; do
+    "$CINDERPLOT" "$tmpdir/ltt.csv + aes(x, y, colour=g) + geom_point() + labs(colour=\"Top\\nline\") + $gs" \
+        --editable-svg -o "$tmpdir/ltt.svg" --size 4x3 >"$tmpdir/ltt.err" 2>&1 || { echo "title.position=top failed: $(cat "$tmpdir/ltt.err")" >&2; exit 1; }
+    python3 - "$tmpdir/ltt.svg" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+t = {m.group(3): (float(m.group(1)), float(m.group(2)))
+     for m in re.finditer(r'<text x="([0-9.]+)" y="([0-9.]+)"[^>]*>(Top|line|alpha)<', s)}
+if sorted(t) != ["Top", "alpha", "line"]: sys.exit("title lines missing: %s" % t)
+# two stacked lines, both above the first key and left-aligned with it
+if not t["Top"][1] < t["line"][1] < t["alpha"][1]: sys.exit("title not above the keys: %s" % t)
+if abs(t["Top"][0] - t["line"][0]) > 0.01: sys.exit("title lines not left-aligned: %s" % t)
+if t["Top"][0] > t["alpha"][0] - 5: sys.exit("title not over the key column: %s" % t)
+PY
+done
+# a right legend with title.position="left": title left of, and level with, the keys
+"$CINDERPLOT" "$tmpdir/ltt.csv + aes(x, y, colour=g) + geom_point() + labs(colour=\"Grp\") + theme(legend.title.position=\"left\")" \
+    --editable-svg -o "$tmpdir/ltl.svg" --size 4x3 >/dev/null 2>&1 || { echo "title.position=left failed" >&2; exit 1; }
+python3 - "$tmpdir/ltl.svg" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+t = {m.group(3): (float(m.group(1)), float(m.group(2)))
+     for m in re.finditer(r'<text x="([0-9.]+)" y="([0-9.]+)"[^>]*>(Grp|alpha|gamma)<', s)}
+if not (t["Grp"][0] < t["alpha"][0] and t["alpha"][1] < t["Grp"][1] < t["gamma"][1]):
+    sys.exit("title.position=left misplaced: %s" % t)
+PY
+if "$CINDERPLOT" "$tmpdir/ltt.csv + aes(x, y, colour=g) + geom_point() + theme(legend.title.position=\"right\")" -o "$tmpdir/ltx.svg" 2>"$tmpdir/ltx.err"; then
+    echo "title.position=right unexpectedly succeeded" >&2; exit 1; fi
+grep -q 'not implemented' "$tmpdir/ltx.err" || { echo "title.position refusal: $(cat "$tmpdir/ltx.err")" >&2; exit 1; }
+
 # ---- C16: geom_errorbar() default cap is 0.9 x the x resolution ----
 # with x = 0.1, 0.2, 0.3 the old 0.25-unit default ran the caps edge to edge
 # and through the neighbouring bars; a cap is now narrower than the x spacing
