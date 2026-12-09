@@ -4657,6 +4657,31 @@ if "$CINDERPLOT" "$tmpdir/lim.tsv + aes(v, y) + geom_point() + scale_x_discrete(
     echo "limits= on a continuous x unexpectedly succeeded" >&2; exit 1; fi
 grep -q 'needs a discrete x' "$tmpdir/limx.err" || { echo "limits= refusal: $(cat "$tmpdir/limx.err")" >&2; exit 1; }
 
+# ---- C15zzzv: geom_linerange(data=)/geom_errorbar(data=): one bar per category ----
+# CoO subtype panel: a median + IQR bar per subtype over the jittered tumors.
+# data= on the range geoms errored, so q1/q3 rode on every tumor row and the
+# bar was drawn once per tumor. A summary file now draws one bar per row, on
+# the main data's discrete slots and facets, and its ends train the y axis;
+# the main data needs no ymin/ymax columns.
+printf 'g\tv\tp\na\t1\tP\na\t2\tP\nb\t5\tP\nb\t6\tQ\n' >"$tmpdir/lrp.tsv"
+printf 'g\tlo\thi\tp\na\t0.5\t2.5\tP\nb\t4\t9\tP\nb\t5\t7\tQ\n' >"$tmpdir/lrs.tsv"
+for geom in geom_linerange geom_errorbar; do
+    "$CINDERPLOT" "$tmpdir/lrp.tsv + aes(g, v, ymin=lo, ymax=hi) + geom_point() + $geom(data=\"$tmpdir/lrs.tsv\", colour=\"red\") + facet_wrap(~p)" \
+        -o "$tmpdir/lr.svg" --size 4x3 >"$tmpdir/lr.err" 2>&1 || { echo "$geom(data=) failed: $(cat "$tmpdir/lr.err")" >&2; exit 1; }
+    python3 - "$tmpdir/lr.svg" "$geom" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+# red strokes: linerange one per summary row (3); errorbar adds two caps each
+n = len(re.findall(r'stroke="rgb\(100%, 0%, 0%\)"', s))
+want = 3 if sys.argv[2] == "geom_linerange" else 9
+if n != want: sys.exit("%s(data=): %d red strokes, want %d" % (sys.argv[2], n, want))
+PY
+done
+# the ends 0.5..9 lie past the points (1..6): the axis breaks become 2.5/5/7.5
+"$CINDERPLOT" "$tmpdir/lrp.tsv + aes(g, v, ymin=lo, ymax=hi) + geom_point() + geom_linerange(data=\"$tmpdir/lrs.tsv\")" \
+    --editable-svg -o "$tmpdir/lr2.svg" --size 4x3 >/dev/null 2>&1 || { echo "linerange(data=) unfaceted failed" >&2; exit 1; }
+grep -q '>7.5<' "$tmpdir/lr2.svg" || { echo "linerange(data=) ends did not train the y axis" >&2; exit 1; }
+
 # ---- C16: geom_errorbar() default cap is 0.9 x the x resolution ----
 # with x = 0.1, 0.2, 0.3 the old 0.25-unit default ran the caps edge to edge
 # and through the neighbouring bars; a cap is now narrower than the x spacing
