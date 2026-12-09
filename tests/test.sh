@@ -4627,6 +4627,36 @@ if "$CINDERPLOT" "$tmpdir/ltt.csv + aes(x, y, colour=g) + geom_point() + theme(l
     echo "title.position=right unexpectedly succeeded" >&2; exit 1; fi
 grep -q 'not implemented' "$tmpdir/ltx.err" || { echo "title.position refusal: $(cat "$tmpdir/ltx.err")" >&2; exit 1; }
 
+# ---- C15zzzu: scale_x/y_discrete(limits=) order; a numeric label as written ----
+# CoO Extended Data 4e: a CpG x corner tile grid wants the rows in a set order
+# and the CpGs in rank order, but a text axis sorts alphabetically and
+# limits= errored. limits=c(...) now sets the order, drops rows at other
+# values and keeps an empty slot for a listed value with no rows (ggplot2).
+# Its cells' label column holds "0.10", which printed "0.1": a label column
+# keeps its text as written.
+printf 'x\ty\tv\tlab\nzeta\tB\t1\t0.10\nalpha\tB\t2\t2.50\nmid\tA\t3\t3\nalpha\tC\t4\t4\n' >"$tmpdir/lim.tsv"
+"$CINDERPLOT" "$tmpdir/lim.tsv + aes(x, y, fill=v, label=lab) + geom_tile() + geom_text() + scale_x_discrete(limits=c(\"zeta\", \"mid\", \"alpha\")) + scale_y_discrete(limits=c(\"B\", \"A\", \"none\"))" \
+    --editable-svg -o "$tmpdir/lim.svg" --size 4x3 >"$tmpdir/lim.err" 2>&1 || { echo "discrete limits= failed: $(cat "$tmpdir/lim.err")" >&2; exit 1; }
+grep -q 'removed 1 rows outside scale_y_discrete(limits=)' "$tmpdir/lim.err" || { echo "limits= drop not reported: $(cat "$tmpdir/lim.err")" >&2; exit 1; }
+if grep -q 'missing values' "$tmpdir/lim.err"; then echo "limits= drop also counted as missing" >&2; exit 1; fi
+python3 - "$tmpdir/lim.svg" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+t = {}
+for m in re.finditer(r'<text x="([0-9.]+)" y="([0-9.]+)"[^>]*>([^<]+)<', s):
+    t.setdefault(m.group(3), []).append((float(m.group(1)), float(m.group(2))))
+for k in ("zeta", "mid", "alpha", "B", "A", "none", "0.10", "2.50", "3"):
+    if k not in t: sys.exit("missing text %r: %s" % (k, sorted(t)))
+if "0.1" in t: sys.exit("numeric label reformatted: %s" % sorted(t))  # 2.5 is also a colourbar break
+if not t["zeta"][0][0] < t["mid"][0][0] < t["alpha"][0][0]: sys.exit("x not in limits order")
+# first y limit at the bottom (largest svg y), the empty "none" slot on top
+if not t["B"][0][1] > t["A"][0][1] > t["none"][0][1]: sys.exit("y not in limits order")
+if "4" in t: sys.exit("row outside y limits still drawn")
+PY
+if "$CINDERPLOT" "$tmpdir/lim.tsv + aes(v, y) + geom_point() + scale_x_discrete(limits=c(\"a\"))" -o "$tmpdir/limx.svg" 2>"$tmpdir/limx.err"; then
+    echo "limits= on a continuous x unexpectedly succeeded" >&2; exit 1; fi
+grep -q 'needs a discrete x' "$tmpdir/limx.err" || { echo "limits= refusal: $(cat "$tmpdir/limx.err")" >&2; exit 1; }
+
 # ---- C16: geom_errorbar() default cap is 0.9 x the x resolution ----
 # with x = 0.1, 0.2, 0.3 the old 0.25-unit default ran the caps edge to edge
 # and through the neighbouring bars; a cap is now narrower than the x spacing
