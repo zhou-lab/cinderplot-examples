@@ -4682,6 +4682,369 @@ done
     --editable-svg -o "$tmpdir/lr2.svg" --size 4x3 >/dev/null 2>&1 || { echo "linerange(data=) unfaceted failed" >&2; exit 1; }
 grep -q '>7.5<' "$tmpdir/lr2.svg" || { echo "linerange(data=) ends did not train the y axis" >&2; exit 1; }
 
+# ---- C15zzzw: row bands, a discrete xend, "\n" labels, anchored SVG labels ----
+# CoO subtype panel (drop 20261209_linerange_data), four gaps:
+# (a) geom_rect(data=, aes(xmin=, xmax=, ymin=-Inf, ymax=Inf)): alternating row
+#     bands behind a discrete axis, slot positions per free-facet panel, -Inf/Inf
+#     the panel edge; the layer aes() was rejected and -Inf dropped the row.
+printf 'p\tg\tv\nA\ta\t1\nA\tb\t2\nA\tc\t3\nB\td\t10\nB\te\t20\n' >"$tmpdir/bandp.tsv"
+printf 'p\tlo\thi\nA\t0.5\t1.5\nA\t2.5\t3.5\nB\t1.5\t2.5\n' >"$tmpdir/bandb.tsv"
+"$CINDERPLOT" "$tmpdir/bandp.tsv + aes(g, v) + geom_rect(data=\"$tmpdir/bandb.tsv\", aes(xmin=lo, xmax=hi, ymin=-Inf, ymax=Inf), fill=\"red\") + geom_point() + facet_wrap(~p, scales=\"free\") + coord_flip()" \
+    -o "$tmpdir/band.svg" --size 4x3 >"$tmpdir/band.err" 2>&1 || { echo "geom_rect(aes(xmin=..., ymin=-Inf)) failed: $(cat "$tmpdir/band.err")" >&2; exit 1; }
+python3 - "$tmpdir/band.svg" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+# three red bands; under coord_flip each spans its panel's full width, so
+# the two in panel A share one width and B's has the same (equal panels)
+d = re.findall(r'fill="rgb\(100%, 0%, 0%\)"[^>]*d="M ([0-9.]+) [0-9.]+ L ([0-9.]+)', s)
+if len(d) != 3: sys.exit("row bands: %d red rects, want 3" % len(d))
+w = [abs(float(b) - float(a)) for a, b in d]
+if max(w) - min(w) > 0.5 or min(w) < 50: sys.exit("row bands do not span the panel: %s" % w)
+PY
+if "$CINDERPLOT" "$tmpdir/bandp.tsv + aes(g, v) + geom_rect(aes(xmin=lo, xmax=hi, ymin=-Inf, ymax=Inf))" \
+        -o "$tmpdir/band2.svg" >/dev/null 2>"$tmpdir/band2.err"; then
+    echo "geom_rect(aes(xmin=)) without data= unexpectedly succeeded" >&2; exit 1
+fi
+grep -q 'give it data=' "$tmpdir/band2.err" || { echo "rect aes without data=: wrong error: $(cat "$tmpdir/band2.err")" >&2; exit 1; }
+# (b) a discrete xend: a segment at a category's slot from a summary file
+#     ("xend column must be numeric" before), and level-to-level on the main data
+printf 'p\tg\tlo\thi\nA\tb\t1.5\t2.5\nB\te\t12\t18\n' >"$tmpdir/bandq.tsv"
+"$CINDERPLOT" "$tmpdir/bandp.tsv + aes(g, v, xend=g, yend=hi) + geom_point() + geom_segment(data=\"$tmpdir/bandq.tsv\", y=lo, colour=\"red\") + facet_wrap(~p, scales=\"free\")" \
+    -o "$tmpdir/dseg.svg" --size 4x3 >"$tmpdir/dseg.err" 2>&1 || { echo "discrete xend (data=) failed: $(cat "$tmpdir/dseg.err")" >&2; exit 1; }
+test "$(grep -c 'stroke="rgb(100%, 0%, 0%)"' "$tmpdir/dseg.svg")" -eq 2 || { echo "discrete xend (data=): want 2 red segments" >&2; exit 1; }
+printf 'a\tb\ty\nP\tR\t1\nQ\tP\t2\nR\tS\t3\n' >"$tmpdir/dseg2.tsv"
+"$CINDERPLOT" "$tmpdir/dseg2.tsv + aes(x=a, y=y, xend=b, yend=y) + geom_segment(colour=\"red\")" \
+    -o "$tmpdir/dseg2.svg" --size 4x3 >"$tmpdir/dseg2.err" 2>&1 || { echo "discrete xend (main) failed: $(cat "$tmpdir/dseg2.err")" >&2; exit 1; }
+grep -q 'xend "S" is not a level of x' "$tmpdir/dseg2.err" || { echo "discrete xend: no warning for a non-level" >&2; exit 1; }
+python3 - "$tmpdir/dseg2.svg" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+# slots P=1 Q=2 R=3: P->R spans two slots, Q->P one, so lengths are 2:1;
+# S is no level of x, so R->S is dropped with a warning
+d = re.findall(r'stroke="rgb\(100%, 0%, 0%\)"[^>]*d="M ([0-9.]+) [0-9.]+ L ([0-9.]+)', s)
+if len(d) != 2: sys.exit("discrete xend (main): %d red segments, want 2" % len(d))
+l = sorted(abs(float(b) - float(a)) for a, b in d)
+if abs(l[1] / l[0] - 2) > 0.02: sys.exit("discrete xend (main): lengths %s, want 1:2" % l)
+PY
+# (c) a "\n" (two characters) in a label cell breaks the line, as in ggplot2
+printf 'x\ty\tlabel\n1\t1\tR2 adj. 0.66\\nFDR 5e-14\n' >"$tmpdir/nl.tsv"
+"$CINDERPLOT" "$tmpdir/nl.tsv + aes(x, y, label=label) + geom_text()" --editable-svg \
+    -o "$tmpdir/nl.svg" --size 4x3 >/dev/null 2>&1 || { echo "\\n label failed" >&2; exit 1; }
+grep -q '>R2 adj. 0.66</text>' "$tmpdir/nl.svg" && grep -q '>FDR 5e-14</text>' "$tmpdir/nl.svg" \
+    || { echo "a \\n in a label cell did not break the line" >&2; exit 1; }
+# (d) --editable-svg writes a data label's hjust as text-anchor at the anchor
+#     point, so a viewer's narrower stand-in font still ends it at its value
+#     (the label "spanning 0.38-0.62" for an anchor at 0.815); tick labels keep
+#     their start x
+printf 'x\ty\tlabel\n1\t1\tright\n2\t2\tmid\n' >"$tmpdir/anc.tsv"
+"$CINDERPLOT" "$tmpdir/anc.tsv + aes(x, y, label=label) + geom_text(hjust=1) + annotate(\"text\", x=1.5, y=1.5, label=\"ann\")" --editable-svg \
+    -o "$tmpdir/anc.svg" --size 4x3 >/dev/null 2>&1 || { echo "anchored labels failed" >&2; exit 1; }
+grep -q 'text-anchor="end">right<' "$tmpdir/anc.svg" || { echo "hjust=1 label has no text-anchor=end" >&2; exit 1; }
+grep -q 'text-anchor="middle">ann<' "$tmpdir/anc.svg" || { echo "annotate text has no text-anchor=middle" >&2; exit 1; }
+test "$(grep -c 'text-anchor' "$tmpdir/anc.svg")" -eq 3 || { echo "text-anchor reached non-label text" >&2; exit 1; }
+
+# ---- C15zzzx: regions() wrapped into rows; a key for highlight() boxes ----
+# ED4f-k locus tracks (drop 20261209_regions_wrap_highlight_key): 13-22 windows
+# must print 7.2 in wide, so (a) regions(ncol=|nrow=) wraps the windows into
+# rows, each repeating the track stack and its row names; (b) the box file's
+# `key` column draws a key of stroked squares titled by labs(colour=); (c) a
+# `linewidth` column, halo= (white under the stroke) and inset= per box.
+printf 'chrom\tbeg\tend\tProbe_ID\tbeta\tsample_name\n' >"$tmpdir/wrm.tsv"
+for s in S1 S2; do
+    for p in "chr1 110" "chr1 120" "chr1 130" "chr1 210" "chr1 220" "chr1 230" "chr2 110" "chr2 120"; do
+        set -- $p
+        printf '%s\t%d\t%d\tcg%s_%d\t0.5\t%s\n' "$1" "$2" $(($2 + 2)) "$1" "$2" "$s" >>"$tmpdir/wrm.tsv"
+    done
+done
+printf 'chr1\t100\t140\tA\nchr1\t200\t240\tB\nchr2\t100\t140\tC\n' >"$tmpdir/wrw.bed"
+printf 'row\tchrom\tbeg\tend\tcolour\tkey\tlinewidth\tlinetype\nS1\tchr1\t105\t125\t#6baed6\tretention\t0.4\tsolid\nS2\tchr1\t205\t235\t#a50f15\terasure\t\tdashed\nS1\tchr2\t105\t125\t#6baed6\tretention\t0.4\tsolid\n' >"$tmpdir/wrb.tsv"
+wrap_spec() {   # $1 = the regions() options
+    printf 'regions("%s"%s) + matrix("%s", name="m", cluster=none, rownames=on, colnames=off) + highlight("%s", name="m", halo=TRUE, inset=1) + labs(colour="mode")' \
+        "$tmpdir/wrw.bed" "$1" "$tmpdir/wrm.tsv" "$tmpdir/wrb.tsv"
+}
+# (a) ncol=2 and nrow=2 both give two rows, so the row names print twice;
+#     one row (no option) prints them once
+for opt in ", ncol=2" ", nrow=2" ""; do
+    "$CINDERPLOT" "$(wrap_spec "$opt")" --size 5x4 --editable-svg -o "$tmpdir/wr.svg" \
+        >"$tmpdir/wr.err" 2>&1 || { echo "regions($opt) failed: $(cat "$tmpdir/wr.err")" >&2; exit 1; }
+    want=2; [ -z "$opt" ] && want=1
+    n=$(grep -o '>S1<' "$tmpdir/wr.svg" | wc -l)
+    [ "$n" -eq "$want" ] || { echo "regions($opt): row name S1 printed $n times, want $want" >&2; exit 1; }
+done
+for bad in ", ncol=2, nrow=2" ", ncol=0" ", ncols=2"; do
+    if "$CINDERPLOT" "$(wrap_spec "$bad")" -o "$tmpdir/wr.svg" >/dev/null 2>&1; then
+        echo "regions($bad) unexpectedly succeeded" >&2; exit 1
+    fi
+done
+# (b)+(c) the key: each entry and the title once; a linewidth-0.4 retention
+#     stroke thinner than the default erasure one; one white halo under each
+#     of the 3 boxes and the 2 key squares
+"$CINDERPLOT" "$(wrap_spec ", ncol=2")" --size 5x4 --editable-svg -o "$tmpdir/wr.svg" >/dev/null 2>&1
+python3 - "$tmpdir/wr.svg" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+for t in ("retention", "erasure", "mode"):
+    if s.count(">%s<" % t) != 1: sys.exit("box key: `%s` printed %d times" % (t, s.count(">%s<" % t)))
+w = {}
+for lw, col in re.findall(r'stroke-width="([0-9.]+)"[^>]*stroke="(rgb\([^)]*\))"', s):
+    w.setdefault(col, []).append(float(lw))
+ret = w.get("rgb(41.960784%, 68.235294%, 83.921569%)", [])
+era = w.get("rgb(64.705882%, 5.882353%, 8.235294%)", [])
+if len(ret) != 3 or len(era) != 2: sys.exit("box strokes: %d retention, %d erasure (want 3, 2)" % (len(ret), len(era)))
+if not max(ret) < min(era): sys.exit("linewidth column ignored: retention %s vs erasure %s" % (ret, era))
+if len(w.get("rgb(100%, 100%, 100%)", [])) != 5: sys.exit("halo: %d white strokes, want 5" % len(w.get("rgb(100%, 100%, 100%)", [])))
+PY
+# key= names a call's entry; it and inset=/halo= belong to the track form
+if "$CINDERPLOT" "regions(\"$tmpdir/wrw.bed\") + matrix(\"$tmpdir/wrm.tsv\", name=\"m\") + highlight(\"$tmpdir/wrb.tsv\", key=\"x\")" -o "$tmpdir/wr.svg" >/dev/null 2>&1; then
+    echo "highlight(\"file\", key=) unexpectedly succeeded" >&2; exit 1
+fi
+if "$CINDERPLOT" "$tmpdir/bandp.tsv + heatmap() + highlight(\"a\", \"b\", inset=1)" -o "$tmpdir/wr.svg" >/dev/null 2>&1; then
+    echo "heatmap highlight(inset=) unexpectedly succeeded" >&2; exit 1
+fi
+
+# ---- C15zzzy: alpha= on a data= linerange/errorbar; "\n" in facet strips ----
+# COO subtype panels (drops 20261209_linerange_alpha, _linerange_data): the
+# data= range branch skipped the layer alpha stamp, so a translucent IQR bar
+# came out solid and hid its median dot; and a facet level carrying "\n" (two
+# characters in the TSV) printed the backslash instead of breaking the strip
+# into two lines -- the only collision-free place for per-panel statistics.
+printf 'g\tymin\tymax\ty\na\t1\t3\t2\nb\t2\t5\t3\n' >"$tmpdir/lra.tsv"
+"$CINDERPLOT" "$tmpdir/lra.tsv + aes(x=g, y=y, ymin=ymin, ymax=ymax) + geom_point() + geom_linerange(data=\"$tmpdir/lra.tsv\", linewidth=2.6, alpha=0.45) + geom_errorbar(data=\"$tmpdir/lra.tsv\", alpha=0.3)" \
+    -o "$tmpdir/lra.svg" 2>/dev/null
+n45=$(grep -o 'stroke-opacity="0.45"' "$tmpdir/lra.svg" | wc -l)
+n30=$(grep -o 'stroke-opacity="0.3"' "$tmpdir/lra.svg" | wc -l)
+if [ "$n45" -ne 2 ] || [ "$n30" -ne 6 ]; then
+    echo "data= range alpha: $n45 strokes at 0.45 (want 2), $n30 at 0.3 (want 6)" >&2; exit 1
+fi
+printf 'panel\tx\ty\nA: sig\\nR2 0.5\t1\t2\nA: sig\\nR2 0.5\t2\t1\nB\t2\t3\nB\t3\t1\n' >"$tmpdir/stn.tsv"
+CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$tmpdir/stn.tsv + aes(x, y) + geom_point() + facet_wrap(~panel, scales=\"free\")" -o "$tmpdir/stn.svg" 2>/dev/null
+"$CINDERPLOT" "$tmpdir/stn.tsv + aes(x, y) + geom_point() + facet_wrap(~panel)" -o "$tmpdir/stn.png" 2>/dev/null
+for t in '>A: sig<' '>R2 0.5<'; do
+    if [ "$(grep -c "$t" "$tmpdir/stn.svg")" -ne 1 ]; then
+        echo "facet strip \"\\n\": line $t not drawn once" >&2; exit 1
+    fi
+done
+if grep -q 'sig\\n' "$tmpdir/stn.svg"; then echo 'facet strip printed a literal \n' >&2; exit 1; fi
+# levels= names such a level either way: "\n" in the DSL is a real newline,
+# the cell holds backslash-n, and both spellings must match it
+# (drop 20261209_facet_levels_backslash_n)
+for lv in 'A: sig\nR2 0.5' 'A: sig\\nR2 0.5'; do
+    "$CINDERPLOT" "$tmpdir/stn.tsv + aes(x, y) + geom_point() + facet_wrap(~panel, levels=c(\"B\", \"$lv\"))" \
+        -o "$tmpdir/stl.svg" >/dev/null 2>&1 || { echo "facet_wrap(levels=\"$lv\") did not match the backslash-n level" >&2; exit 1; }
+done
+
+# ---- C15zzzz: heatmap colourbar title, legend.title size, flat side bar, angle ----
+# Fig. 1d (drop 20261216_heatmap_colourbar_title_tick): (1) the top break's
+# label is centred on the bar's end, so half of it rose into the title, whose
+# descender touched it; (2) theme(legend.title=) was ignored in heatmap mode;
+# (3) guide_colourbar(direction="horizontal") on a right_of legend laid the bar
+# flat but stacked its labels at the end; (4) scale_x_discrete(angle=) was
+# ignored, the column names always on end.
+printf 'id\tc1\tc2\tc3\nr1\t0\t5\t10\nr2\t10\t2\t0\n' >"$tmpdir/hmc.tsv"
+hmc="$tmpdir/hmc.tsv + heatmap(name=\"m\", cluster=none, rownames=left, colnames=bottom) + legend(right_of(\"m\"), title=\"-log10 P\") + scale_fill_viridis(limits=c(0, 10), breaks=c(0, 5, 10), labels=c(\"0\", \"5\", \">=10\")) + theme_minimal(base_size=12)"
+CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$hmc + theme(legend.title=element_text(size=10), legend.text=element_text(size=10))" -o "$tmpdir/hmc1.svg" 2>/dev/null
+CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$hmc + guides(fill=guide_colourbar(direction=\"horizontal\"))" -o "$tmpdir/hmc2.svg" 2>/dev/null
+CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$hmc + scale_x_discrete(angle=60)" -o "$tmpdir/hmc3.svg" 2>/dev/null
+python3 - "$tmpdir" <<'PY'
+import re, sys
+d = sys.argv[1]
+def texts(f):
+    out = []
+    for m in re.finditer(r'<text ([^>]*)>([^<]*)<', open(f).read()):
+        a = dict(re.findall(r'([-a-z]+)="([^"]*)"', m.group(1)))
+        out.append((float(a["x"]), float(a["y"]), float(a.get("font-size", 0)),
+                    a.get("transform"), m.group(2)))
+    return out
+t = {s: (x, y, sz) for x, y, sz, tr, s in texts(d + "/hmc1.svg")}
+title, top = t["-log10 P"], t["&gt;=10"]
+if title[2] != 10: sys.exit("legend.title size=10 ignored: title at %g pt" % title[2])
+# the label's ink rises ~0.72 em above its baseline; the title's descender
+# drops ~0.21 em below its own: the baselines must be farther apart than both
+if top[1] - title[1] < 0.72 * top[2] + 0.21 * title[2] + 1:
+    sys.exit("title baseline %.2f is %.2f pt above the top label's; they touch" % (title[1], top[1] - title[1]))
+t = {s: (x, y) for x, y, sz, tr, s in texts(d + "/hmc2.svg")}
+xs = [t[k] for k in ("0", "5", "&gt;=10")]
+if len({round(y, 1) for x, y in xs}) != 1 or not xs[0][0] < xs[1][0] < xs[2][0]:
+    sys.exit("flat side colourbar: labels not in one row left to right: %s" % xs)
+if not xs[0][1] > t["-log10 P"][1]: sys.exit("flat side colourbar: labels above the title")
+c1 = [tr for x, y, sz, tr, s in texts(d + "/hmc3.svg") if s == "c1"]
+if not c1 or not c1[0] or not c1[0].startswith("matrix(0.5 -0.866"):
+    sys.exit("scale_x_discrete(angle=60): column name not at 60 degrees: %s" % c1)
+PY
+
+# ---- C15zzzzz: annotation(labels=data, label.size=|label.min.size=) ----
+# COO Fig. 3b (drop 20261216_band_labels_fixed_size): 43 rotated run labels
+# under a 330 pt band shrank to 4 pt; journals need >= 8. label.size= fixes the
+# size and spreads the labels on their leaders across the figure instead;
+# label.min.size= floors the shrink, then spreads.
+python3 - "$tmpdir" <<'PY'
+import sys
+d = sys.argv[1]
+n = 30
+with open(d + "/bl.tsv", "w") as f:
+    f.write("id\t" + "\t".join("s%d" % i for i in range(n)) + "\n")
+    for r in range(3): f.write("r%d\t" % r + "\t".join(str((i * 7 + r) % 10 / 10) for i in range(n)) + "\n")
+with open(d + "/bla.tsv", "w") as f:
+    f.write("sample\ttype\n")
+    for i in range(n): f.write("s%d\tTYPE_%02d\n" % (i, i))
+PY
+bl="$tmpdir/bl.tsv + heatmap(name=\"m\", cluster=none, rownames=left) + annotation(\"$tmpdir/bla.tsv\", column=\"type\", beneath(\"m\", height=0.07), name=\"t\", labels=data, label.angle=90"
+CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$bl)" --size 4x3 -o "$tmpdir/bl0.svg" 2>/dev/null
+CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$bl, label.size=10)" --size 6x3 -o "$tmpdir/bl1.svg" 2>/dev/null
+CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$bl, label.min.size=8)" --size 4x3 -o "$tmpdir/bl2.svg" 2>/dev/null
+python3 - "$tmpdir" <<'PY'
+import re, sys
+d = sys.argv[1]
+def runlabels(f):
+    out = []
+    for m in re.finditer(r'<text ([^>]*)>(TYPE_[0-9]+)<', open(d + "/" + f).read()):
+        a = dict(re.findall(r'([-a-z]+)="([^"]*)"', m.group(1)))
+        e = [float(v) for v in a["transform"][7:-1].split()]
+        out.append((e[4], float(a["font-size"])))
+    return sorted(out)
+for f, want in (("bl0.svg", None), ("bl1.svg", 10.0), ("bl2.svg", 8.0)):
+    L = runlabels(f)
+    if len(L) != 30: sys.exit("%s: %d run labels, want 30" % (f, len(L)))
+    sz = {s for x, s in L}
+    if want is None:
+        if not max(sz) < 8: sys.exit("default run labels no longer shrink: %s" % sz)
+        continue
+    if sz != {want}: sys.exit("%s: run labels at %s pt, want %g" % (f, sz, want))
+    gap = min(L[i + 1][0] - L[i][0] for i in range(len(L) - 1))
+    if gap < want: sys.exit("%s: rotated %g pt labels only %.1f pt apart; they overlap" % (f, want, gap))
+PY
+for bad in "$bl, label.size=10, label.min.size=8)" "$bl, label.size=0)" \
+           "$tmpdir/bl.tsv + heatmap(name=\"m\") + annotation(\"$tmpdir/bla.tsv\", column=\"type\", beneath(\"m\", height=0.07), label.size=10)"; do
+    if "$CINDERPLOT" "$bad" -o "$tmpdir/blx.svg" >/dev/null 2>&1; then
+        echo "annotation label.size misuse unexpectedly succeeded: $bad" >&2; exit 1
+    fi
+done
+
+# ---- C15zzzzzz: a circular tree fills a fixed --size; labs() titles its key ----
+# COO Fig. 1b (drop 20261216_tree_size_font): with --size the ring kept room
+# for the widest clade box on every side and shrank to a small disc (the clade
+# labels floating far off it), so the figure could not be drawn at its slot
+# with --font-size; and labs(colour=/fill=) never reached the key title.
+python3 - "$tmpdir" <<'PY'
+import random, sys
+d = sys.argv[1]
+random.seed(1)
+def sub(p, n):
+    return "(" + ",".join("%s%d:%.2f" % (p, i, random.uniform(0.2, 1.5)) for i in range(n)) + ")"
+open(d + "/tf.tre", "w").write("(%sA:0.5,%sB:0.7,%sC:0.4)root;\n" % (sub("a", 15), sub("b", 15), sub("c", 15)))
+open(d + "/tf.tsv", "w").write("node\tclade\tsub\nA\tFirst clade\t(e.g., a long sublabel)\n"
+                               "B\tSecond clade\t(e.g., another long one)\nC\tThird\t(e.g., three)\n")
+PY
+CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$tmpdir/tf.tre + geom_tree(layout=circular) + geom_hilight(data=\"$tmpdir/tf.tsv\", fill=clade) + geom_cladelab(data=\"$tmpdir/tf.tsv\", label=clade, sublabel=sub, fill=clade) + labs(fill=\"Clade X\")" \
+    --font-size 14 --size 6x5 -o "$tmpdir/tf.svg" 2>/dev/null
+python3 - "$tmpdir/tf.svg" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+if ">Clade X<" not in s: sys.exit("tree: labs(fill=) did not title the key")
+seen = {}                     # the clade boxes come first; the key repeats the names
+for m in re.finditer(r'<text ([^>]*)>(First clade|Second clade|Third)<', s):
+    a = dict(re.findall(r'([-a-z]+)="([^"]*)"', m.group(1)))
+    seen.setdefault(m.group(2), float(a["y"]))
+ys = list(seen.values())
+if len(ys) != 3: sys.exit("tree: %d clade labels, want 3" % len(ys))
+# a 5 in (360 pt) canvas: labels round a ring that fills it, not a small disc
+if max(ys) - min(ys) < 0.45 * 360:
+    sys.exit("tree under --size: clade labels span %.0f pt of 360; the ring did not fill the canvas" % (max(ys) - min(ys)))
+PY
+
+# ---- C15z7: heatmap(labels=on, label.format=) ----
+# COO acquisition 4-corner (drop 20261216_heatmap_na_as_zero): 0.10 printed
+# as "0.1" beside 0.25; ComplexHeatmap formats cells with sprintf.
+printf 'id\ta\tb\nr1\t0.10\t0.25\nr2\t0.5\tNA\n' >"$tmpdir/lf.tsv"
+CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$tmpdir/lf.tsv + heatmap(name=\"m\", cluster=none, labels=on, label.format=\"%.2f\")" -o "$tmpdir/lf.svg" 2>/dev/null
+for t in '>0.10<' '>0.25<' '>0.50<'; do
+    grep -q "$t" "$tmpdir/lf.svg" || { echo "label.format=\"%.2f\": $t missing" >&2; exit 1; }
+done
+if grep -q '>NA<\|>nan<' "$tmpdir/lf.svg"; then echo "label.format printed an NA cell" >&2; exit 1; fi
+for bad in 'labels=on, label.format="%d"' 'labels=on, label.format="%s"' 'labels=on, label.format="%.1f %.1f"' 'label.format="%.2f"'; do
+    if "$CINDERPLOT" "$tmpdir/lf.tsv + heatmap(name=\"m\", $bad)" -o "$tmpdir/lfx.svg" >/dev/null 2>&1; then
+        echo "heatmap($bad) unexpectedly succeeded" >&2; exit 1
+    fi
+done
+
+# ---- C15z8: a vertical band's title= stands on end below it by default ----
+# COO Extended Data 3b (drop 20261216_band_labels_fixed_size, second case):
+# two left_of bands' titles and the heatmap's own title all started at the
+# top-left corner and overprinted. ComplexHeatmap names row annotations on
+# end below them; title.side="top" still puts one above.
+printf 'id\tA\tB\nr1\t0.1\t0.9\nr2\t0.6\t0.3\n' >"$tmpdir/vt_m.tsv"
+printf 'row\tlin\nr1\tx\nr2\ty\n' >"$tmpdir/vt_l.tsv"
+vt="$tmpdir/vt_m.tsv + heatmap(name=\"n\", cluster=none, title=\"Normal reference\") + annotation(\"$tmpdir/vt_l.tsv\", left_of(\"n\", width=0.05), name=\"lin\", title=\"Lineage\", values=c(x=\"red\", y=\"blue\")) + annotation(\"$tmpdir/vt_l.tsv\", left_of(\"lin\", width=0.05), name=\"l2\", title=\"CpGs\""
+CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$vt, values=c(x=\"red\", y=\"blue\"))" --size 4x3 -o "$tmpdir/vt1.svg" 2>/dev/null
+CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$vt, title.side=\"top\", values=c(x=\"red\", y=\"blue\"))" --size 4x3 -o "$tmpdir/vt2.svg" 2>/dev/null
+python3 - "$tmpdir" <<'PY'
+import re, sys
+d = sys.argv[1]
+def t(f):
+    out = {}
+    for m in re.finditer(r'<text ([^>]*)>(Lineage|CpGs|Normal reference)<', open(d + "/" + f).read()):
+        a = dict(re.findall(r'([-a-z]+)="([^"]*)"', m.group(1)))
+        out.setdefault(m.group(2), a.get("transform"))
+    return out
+a = t("vt1.svg")
+if len(a) != 3: sys.exit("vertical band titles: found %s" % sorted(a))
+for k in ("Lineage", "CpGs"):
+    if not a[k] or not a[k].startswith("matrix(0 -1"):
+        sys.exit("vertical band title %s is not on end: %s" % (k, a[k]))
+b = t("vt2.svg")
+if b.get("CpGs"): sys.exit("title.side=\"top\" no longer keeps the title flat above")
+PY
+
+# ---- C15z9: clade boxes sit round a fixed-size ring; plain geom_tippoint() ----
+# COO Fig. 1b (drop 20261216_tree_cladelab_size): at a slot size with large
+# text the clade boxes pushed each other outward until the ring shrank to a
+# dot; and geom_tippoint() without data= crashed.
+python3 - "$tmpdir" <<'PY'
+import random, sys
+d = sys.argv[1]
+random.seed(2)
+def sub(p, n, hi):
+    return "(" + ",".join("%s%d:%.2f" % (p, i, random.uniform(0.2, hi)) for i in range(n)) + ")"
+open(d + "/tl.tre", "w").write("(" + ",".join(
+    "%s%s:%s" % (sub(c.lower(), 12, 3 if c == "A" else 0.8), c, 2.5 if c == "A" else 0.3)
+    for c in "ABCDEF") + ")root;\n")
+open(d + "/tl.tsv", "w").write("node\tclade\tsub\n" + "".join(
+    "%s\t%s clade\t(e.g., sublabel %s)\n" % (c, c, c) for c in "ABCDEF"))
+PY
+tl="$tmpdir/tl.tre + geom_tree(layout=circular) + geom_hilight(data=\"$tmpdir/tl.tsv\", fill=clade)"
+for sz in "" ", size=8"; do
+    CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$tl + geom_cladelab(data=\"$tmpdir/tl.tsv\", label=clade, sublabel=sub, fill=clade$sz)" \
+        --font-size 12.5 --size 4.75x3.44 -o "$tmpdir/tl.svg" 2>/dev/null
+    python3 - "$tmpdir/tl.svg" "$sz" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+W, H = 4.75 * 72, 3.44 * 72
+rad, boxes = [], []
+for m in re.finditer(r'<path ([^>]*)>', s):
+    a = dict(re.findall(r'([-a-z]+)="([^"]*)"', m.group(1)))
+    n = [float(v) for v in re.findall(r'-?[0-9.]+', a.get("d", ""))]
+    x, y = n[0::2], n[1::2]
+    if a.get("fill-opacity") == "0.5": rad.append((min(x), max(x), min(y), max(y)))
+    if a.get("fill-opacity") == "0.9": boxes.append((min(x), max(x), min(y), max(y)))
+if len(rad) != 6 or len(boxes) != 6: sys.exit("clade boxes: %d sectors, %d boxes, want 6 and 6" % (len(rad), len(boxes)))
+span = max(r[1] for r in rad) - min(r[0] for r in rad)
+if span < 0.3 * W: sys.exit("clade boxes: the tree is %.0f pt wide of %.0f" % (span, W))
+for i, b in enumerate(boxes):
+    if b[0] < 0 or b[1] > W or b[2] < 0 or b[3] > H: sys.exit("a clade box leaves the canvas")
+    for c in boxes[:i]:
+        if b[0] < c[1] and c[0] < b[1] and b[2] < c[3] and c[2] < b[3]: sys.exit("clade boxes overlap")
+if sys.argv[2] and not re.search(r'font-size="8.00"[^>]*>A clade<', s): sys.exit("geom_cladelab(size=8) not 8 pt")
+PY
+done
+for e in "geom_tippoint()" "geom_nodepoint()" "geom_tippoint(size=1)"; do
+    "$CINDERPLOT" "$tmpdir/tl.tre + geom_tree() + $e" -o "$tmpdir/tp.svg" >/dev/null 2>&1 || { echo "tree: bare $e failed" >&2; exit 1; }
+done
+for e in "geom_tippoint(colour=x)" "geom_cladelab(data=\"$tmpdir/tl.tsv\", label=clade, size=0)"; do
+    if "$CINDERPLOT" "$tmpdir/tl.tre + geom_tree() + $e" -o "$tmpdir/tp.svg" >/dev/null 2>&1; then
+        echo "tree: $e unexpectedly succeeded" >&2; exit 1
+    fi
+done
+
 # ---- C16: geom_errorbar() default cap is 0.9 x the x resolution ----
 # with x = 0.1, 0.2, 0.3 the old 0.25-unit default ran the caps edge to edge
 # and through the neighbouring bars; a cap is now narrower than the x spacing
