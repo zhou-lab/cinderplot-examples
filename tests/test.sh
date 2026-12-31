@@ -5662,6 +5662,167 @@ PY
     || { echo "a turned title without title.position=left was accepted" >&2; exit 1; }
 grep -q 'title.position="left"' "$tmpdir/err" || { cat "$tmpdir/err" >&2; exit 1; }
 
+# ---- C15z28: theme(plot.title=element_text(margin=)) ----
+# ggplot2's title margin, which was refused: b= is the gap to the panel (5.5 pt
+# unless given), t= the room above; what moves from b= to t= moves the title only
+tm="$data/mtcars.csv + aes(wt, mpg) + geom_point() + labs(title=\"Cars\")"
+n=0
+for s in '' ' + theme(plot.title=element_text(margin=margin(t=0, b=5.5)))' \
+    ' + theme(plot.title=element_text(margin=margin(t=4, b=1.5)))' \
+    ' + theme(plot.title=element_text(margin=margin(b=1.5)))' \
+    ' + theme(plot.title=element_text(size=12, margin=margin(4, 0, 1.5, 0, unit="pt")))' \
+    ' + labs(subtitle="sub")' \
+    ' + labs(subtitle="sub") + theme(plot.title=element_text(margin=margin(b=3)))'; do
+    CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "$tm$s" --size 3x3 -o "$tmpdir/tm$n.svg" >/dev/null 2>"$tmpdir/err" \
+        || { cat "$tmpdir/err" >&2; exit 1; }
+    n=$((n + 1))
+done
+cmp "$tmpdir/tm0.svg" "$tmpdir/tm1.svg"
+python3 - "$tmpdir" <<'PY'
+import re, sys
+def fig(n):
+    s = open("%s/tm%d.svg" % (sys.argv[1], n)).read()
+    y = {t: float(re.search(r'(?<![\w-])y="([\d.]+)"', a).group(1))
+         for a, t in re.findall(r"<text ([^>]*)>([^<]*)<", s) if t in ("Cars", "sub")}
+    return y, re.sub(r"<text [^>]*>Cars<", "", s)
+(d, rest), (m, mrest), (b, brest) = fig(0), fig(2), fig(3)
+assert abs(m["Cars"] - d["Cars"] - 4) < 0.02, "t=4 did not lower the title 4 pt"
+assert rest == mrest, "t=4, b=1.5 moved more than the title"
+assert b["Cars"] == d["Cars"] and brest != rest, "a smaller b= alone should enlarge the panel"
+s0, s1 = fig(5)[0], fig(6)[0]
+assert s0["Cars"] == s1["Cars"] and abs(s1["sub"] - s0["sub"] - 3) < 0.02, "b= above a subtitle"
+PY
+for s in 'margin(l=3)' 'margin(q=3)' 'margin(b=-2)' 'margin(b=1, unit="furlong")' 'unit(3, "pt")'; do
+    ! "$CINDERPLOT" "$tm + theme(plot.title=element_text(margin=$s))" -o "$tmpdir/tmx.svg" >/dev/null 2>"$tmpdir/err" \
+        || { echo "plot.title margin=$s was accepted" >&2; exit 1; }
+    grep -q 'margin' "$tmpdir/err" || { cat "$tmpdir/err" >&2; exit 1; }
+done
+printf 'id\ta\tb\nr1\t0\t1\nr2\t1\t0.5\n' >"$tmpdir/tmh.tsv"
+"$CINDERPLOT" "$tmpdir/tmh.tsv + heatmap(name=\"m\") + theme(plot.title=element_text(margin=margin(b=1)))" \
+    -o "$tmpdir/tmh.svg" >/dev/null 2>"$tmpdir/err"
+grep -q 'plot.title margin= has no effect on a heatmap' "$tmpdir/err" || { cat "$tmpdir/err" >&2; exit 1; }
+
+# ---- C15z29: turned row group names beside matrix() and signal() ----
+# theme(strip.text.y=element_text(angle=90)), which was refused: the names read
+# upward in one narrow column and the panel takes the width; a name longer than
+# its run is shrunk or left out with a warning, never run into its neighbour
+python3 - "$tmpdir" <<'PY'
+import sys
+d = sys.argv[1]
+def table(path, groups):
+    with open(path, "w") as f:
+        f.write("Probe_ID\tchrom\tbeg\tend\tvalue\tsample\n")
+        for g, n in groups:
+            for i in range(n):
+                for p in range(6):
+                    f.write("p%d\tchr1\t%d\t%d\t%.1f\t%s | s%d%s\n" % (p, 100 + 50 * p, 102 + 50 * p, p / 5, g, i, g[0]))
+table(d + "/rg.tsv", [("Epithelial", 8), ("Carcinoma", 8)])
+table(d + "/rgs.tsv", [("Epithelial", 12), ("A longer group", 3), ("An endless group name that cannot fit", 1)])
+open(d + "/rgc.tsv", "w").write("group\tcolour\nEpithelial\t#1B9E77\nCarcinoma\t#D95F02\n")
+with open(d + "/rgm.tsv", "w") as f:
+    f.write("sample\ttissue\n")
+    for g in ("Epithelial", "Carcinoma"):
+        for i in range(8): f.write("%s | s%d%s\t%s\n" % (g, i, g[0], "gut" if g[0] == "E" else "lung"))
+PY
+turn=' + theme(strip.text.y=element_text(angle=90))'
+rg() {   # rg NAME SPEC
+    CINDERPLOT_EDITABLE_SVG=1 "$CINDERPLOT" "region(\"chr1:90-360\") + $2" --size 4x4 -o "$tmpdir/$1.svg" \
+        >/dev/null 2>"$tmpdir/$1.err" || { cat "$tmpdir/$1.err" >&2; exit 1; }
+}
+m="matrix(\"$tmpdir/rg.tsv\", rowgroup=\" | \", cluster=none, colnames=off"
+rg rg0 "$m)"
+rg rg1 "$m)$turn"
+rg rg2 "$m)$(echo "$turn" | sed 's/text.y/text.y.left/')"
+rg rg3 "$m, rowcolour=\"$tmpdir/rgc.tsv\")$turn"
+rg rg4 "signal(\"$tmpdir/rg.tsv\", rowgroup=\" | \")$turn"
+rg rg5 "matrix(\"$tmpdir/rg.tsv\", rowmeta=\"$tmpdir/rgm.tsv\", rowbar=\"tissue\", cluster=none, colnames=off)$turn"
+rg rg6 "matrix(\"$tmpdir/rgs.tsv\", rowgroup=\" | \", cluster=none, colnames=off)$turn"
+for n in 0 1 2 3 4 5; do ! grep -q warning "$tmpdir/rg$n.err" || { cat "$tmpdir/rg$n.err" >&2; exit 1; }; done
+cmp "$tmpdir/rg1.svg" "$tmpdir/rg2.svg"
+grep -q '"A longer group".*drawn at' "$tmpdir/rg6.err" || { cat "$tmpdir/rg6.err" >&2; exit 1; }
+grep -q '"An endless group.*left out' "$tmpdir/rg6.err" || { cat "$tmpdir/rg6.err" >&2; exit 1; }
+python3 - "$tmpdir" <<'PY'
+import re, sys
+def fig(n):
+    s = open("%s/rg%d.svg" % (sys.argv[1], n)).read()
+    out = {}
+    for a, t in re.findall(r"<text ([^>]*)>([^<]*)<", s):
+        m = re.search(r"matrix\(0 -1 1 0 ([\d.]+) ([\d.]+)\)", a)
+        size = float(re.search(r'font-size="([\d.]+)"', a).group(1))
+        x, y = [float(re.search(r'(?<![\w-])%s="([\d.]+)"' % k, a).group(1)) for k in "xy"]
+        out[t] = (bool(m), *(map(float, m.groups()) if m else (x, y)), size)
+    return out
+f = [fig(n) for n in range(7)]
+assert not f[0]["Epithelial"][0], "horizontal is no longer the default"
+for n, names in ((1, ("Epithelial", "Carcinoma")), (3, ("Epithelial", "Carcinoma")),
+                 (4, ("Epithelial", "Carcinoma")), (5, ("gut", "lung"))):
+    assert all(f[n][k][0] for k in names), "case %d: a group name is not turned" % n
+    assert f[n][names[0]][1] == f[n][names[1]][1], "case %d: not one column" % n
+assert f[1]["Epithelial"][3] == f[0]["Epithelial"][3], "the turned name changed size"
+assert f[1]["s0E"][1] < f[0]["s0E"][1] - 15, "the freed width did not go to the panel"
+# centred on its run: start (bottom) of the name above the last row's label,
+# below the middle of the run
+mid = (f[1]["s3E"][2] + f[1]["s4E"][2]) / 2
+assert mid + 10 < f[1]["Epithelial"][2] < mid + 35, "not centred on its run"
+assert "An endless group name that cannot fit" not in f[6]
+assert 5.4 < f[6]["A longer group"][3] < f[6]["Epithelial"][3]
+PY
+for s in "$m)$(echo "$turn" | sed 's/=90/=45/')" "$m)$(echo "$turn" | sed 's/text.y/text/')" \
+         "matrix(\"$tmpdir/rg.tsv\", cluster=none)$turn"; do
+    ! "$CINDERPLOT" "region(\"chr1:90-360\") + $s" -o "$tmpdir/rgx.svg" >/dev/null 2>"$tmpdir/err" \
+        || { echo "accepted: $s" >&2; exit 1; }
+    grep -q 'strip.text.y' "$tmpdir/err" || { cat "$tmpdir/err" >&2; exit 1; }
+done
+! "$CINDERPLOT" "$data/mtcars.csv + aes(wt, mpg) + geom_point() + facet_grid(cyl ~ .)$turn" -o "$tmpdir/rgx.svg" \
+    >/dev/null 2>"$tmpdir/err" || { echo "a turned facet strip was accepted" >&2; exit 1; }
+grep -q 'rowgroup=' "$tmpdir/err" || { cat "$tmpdir/err" >&2; exit 1; }
+
+# ---- C15z30: matrix(linker.height=, linker.linewidth=) ----
+# the band of lines from genome to columns was fixed at 42 pt and 0.85 pt lines,
+# a solid block over hundreds of columns; now 20 pt, both set in the spec, the
+# height given up goes to the rows, and by default a line is at most half a column
+python3 - "$tmpdir" <<'PY'
+import sys
+for name, n in (("few", 8), ("many", 400)):
+    with open("%s/lk%s.tsv" % (sys.argv[1], name), "w") as f:
+        f.write("Probe_ID\tchrom\tbeg\tend\tvalue\tsample\n")
+        for s in ("a", "b"):
+            for p in range(n):
+                f.write("p%d\tchr1\t%d\t%d\t0.5\t%s\n" % (p, 100 + p * p, 102 + p * p, s))
+PY
+lk() {   # lk NAME TABLE OPTIONS
+    "$CINDERPLOT" "matrix(\"$tmpdir/lk$2.tsv\", cluster=none, colnames=off, raster=FALSE$3)" --size 4x3 \
+        -o "$tmpdir/lk$1.svg" >/dev/null 2>"$tmpdir/err" || { cat "$tmpdir/err" >&2; exit 1; }
+}
+lk 0 few ''
+lk 1 few ', linker.height=20, linker.linewidth=0.4'
+lk 2 few ', linker.height=16, linker.linewidth=0.1'
+lk 3 many ''
+lk 4 many ', linker.linewidth=0.4'
+lk 5 few ', linker.height=0'
+cmp "$tmpdir/lk0.svg" "$tmpdir/lk1.svg"
+python3 - "$tmpdir" <<'PY'
+import re, sys
+def fan(n):
+    s = open("%s/lk%d.svg" % (sys.argv[1], n)).read()
+    w, h = [], []
+    for a in re.findall(r"<path ([^>]*rgb\(45%, 45%, 45%\)[^>]*)>", s):
+        w.append(float(re.search(r'stroke-width="([\d.]+)"', a).group(1)))
+        y = [float(v) for v in re.findall(r"[ML] [\d.]+ ([\d.]+)", a)]
+        h.append(max(y) - min(y))
+    return len(w), max(w, default=0), max(h, default=0)
+assert fan(0)[0] == 8 and abs(fan(0)[1] - 0.8536) < 0.001 and abs(fan(0)[2] - 20) < 0.1, fan(0)
+assert abs(fan(2)[1] - 0.2134) < 0.001 and abs(fan(2)[2] - 16) < 0.1, fan(2)
+assert fan(3)[0] == 400 and 0.2 < fan(3)[1] < 0.5 * 288 / 400, fan(3)
+assert abs(fan(4)[1] - 0.8536) < 0.001, fan(4)
+assert fan(5)[0] == 0, fan(5)
+PY
+for s in 'linker.height=-1' 'linker.height=x' 'linker.linewidth=0' 'x=genomic, linker.height=20'; do
+    ! "$CINDERPLOT" "matrix(\"$tmpdir/lkfew.tsv\", $s)" -o "$tmpdir/lkx.svg" >/dev/null 2>"$tmpdir/err" \
+        || { echo "matrix($s) was accepted" >&2; exit 1; }
+    grep -q 'linker' "$tmpdir/err" || { cat "$tmpdir/err" >&2; exit 1; }
+done
+
 # ---- C21: a continuous colour= on geom_line/density/boxplot is an error ----
 # these drew black geometry next to a colourbar; a layer colour= still overrides
 printf 'x,y,v\n1,1,0.1\n2,2,0.5\n3,3,0.9\n' >"$tmpdir/contcol.csv"
